@@ -1,0 +1,25 @@
+name: Package FlexDesigner plugin
+on:
+  push:
+    paths: ['.github/workflows/release.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd local.codex.activity.plugin
+          echo "1814532d423a914b1e453858cde5c3e819d2dffb3d41fb2b34014ea350cd11b2  backend/plugin.cjs" | sha256sum -c -
+          echo "b6e56509f4f32fc6ab484cc9796aaf489e5010dac2685904bc9a36e5b6b643d2  resources/activity-text" | sha256sum -c -
+          test -x resources/activity-text
+          node --check backend/plugin.cjs
+          zip -qr ../local.codex.activity.flexplugin manifest.json backend resources ui
+          cd ..
+          unzip -tq local.codex.activity.flexplugin
+          gh release create v1.1.0 local.codex.activity.flexplugin --target "$GITHUB_SHA" --title "v1.1.0 · GPT 工作状态 · 任务轮播与计时" --notes "适用于 Mac 与 Flexbar。请下载 .flexplugin，使用 FlexDesigner 安装。详细说明和完整面板见仓库首页。"
