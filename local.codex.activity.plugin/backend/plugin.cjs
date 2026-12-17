@@ -23452,7 +23452,7 @@ var require_feed = __commonJS({
             holdCheck = null;
           });
         }
-        const tasks = [], settled = [];
+        const tasks = [], settled = [], recent = [];
         let inaccessible = 0;
         for (let i = 0; i < catalog.length; i += 16) {
           await Promise.all(catalog.slice(i, i + 16).map(async (r, j) => {
@@ -23464,7 +23464,20 @@ var require_feed = __commonJS({
               if (i + j === 0 || r.status === "inProgress") inaccessible++;
               return;
             }
-            const recent = t - st.mtimeMs <= FRESH, locked = opened.has(r.id), candidate = recent || locked || hints.has(r.id) || i + j === 0;
+            if (i + j < 16 && st.isFile() && st.size > 0) {
+              const finished = r.status === "completed", stopped = ["interrupted", "failed", "aborted"].includes(r.status);
+              recent.push({
+                chat: r.id,
+                order: i + j,
+                title: title({ name: r.name }),
+                kind: finished ? "done" : stopped ? "stop" : "idle",
+                caption: "\u6700\u8FD1\u5BF9\u8BDD",
+                detail: "",
+                seconds: null,
+                started: 0
+              });
+            }
+            const fresh = t - st.mtimeMs <= FRESH, locked = opened.has(r.id), candidate = fresh || locked || hints.has(r.id) || i + j === 0;
             if (!candidate) {
               tracks.delete(r.id);
               return;
@@ -23486,7 +23499,8 @@ var require_feed = __commonJS({
         tasks.sort((a, b) => a.started - b.started || a.id.localeCompare(b.id));
         settled.sort((a, b) => b.ended - a.ended || a.order - b.order);
         const k = inaccessible && !tasks.length && !settled.length ? "unknown" : "idle";
-        return { tasks, fallback: settled[0] || { kind: k, caption: kinds2[k], detail: "", seconds: null }, at: t };
+        recent.sort((a, b) => a.order - b.order);
+        return { tasks, recent, fallback: settled[0] || { kind: k, caption: kinds2[k], detail: "", seconds: null }, at: t };
       }
       return run;
     }
@@ -23673,14 +23687,14 @@ var require_render = __commonJS({
           }
           const i = font.chars.indexOf(ch);
           if (i < 0) continue;
-          const advance = font.widths[j][i];
+          const advance2 = font.widths[j][i];
           if (!measure)
             for (let v = 0; v < 52; v++)
-              for (let u = 0; u < advance + 1; u++) {
+              for (let u = 0; u < advance2 + 1; u++) {
                 const a = atlas.data[4 * ((j * 52 + v) * atlas.width + i * 48 + u) + 3];
                 if (a) pixel(x2 + u, y - 26 + v, col, a / 255);
               }
-          x2 += advance;
+          x2 += advance2;
         }
         return x2 - origin;
       }
@@ -23803,6 +23817,7 @@ var require_layout = __commonJS({
     }
     async function footer2({ task, detail, total }, w) {
       const left = w < 120 ? 6 : 12, available = w - left * 2, text = detail && task.detail || task.caption || "";
+      if (task.history) return { left, strip: await caption("\u6700\u8FD1\u5BF9\u8BDD \xB7 " + task.title, available) };
       if (total < 2) return { left, strip: await caption(text, available) };
       if (w < 155) return { left, strip: await caption(task.title || text, available) };
       const namespan = Math.floor(available * (w < 230 ? 0.37 : 0.43)), name = await caption(task.title || "\u4EFB\u52A1", namespan);
@@ -23818,13 +23833,15 @@ var require_rotation = __commonJS({
   "rotation.js"(exports2, module2) {
     var DWELL = 6e3;
     function rotation(saved = null) {
-      const valid = saved && typeof saved.deadline === "number" && Number.isFinite(saved.deadline);
-      return { id: valid ? saved.id : null, ids: [], deadline: valid ? saved.deadline : 0, detail: valid && !!saved.detail, lastTap: -Infinity, reason: "restore" };
+      const valid2 = saved && typeof saved.deadline === "number" && Number.isFinite(saved.deadline);
+      return { id: valid2 ? saved.id : null, ids: [], deadline: valid2 ? saved.deadline : 0, detail: valid2 && !!saved.detail, lastTap: -Infinity, reason: "restore" };
     }
     var idsOf = (b) => b.tasks.map((t) => t.id);
     function sync(r, b, now) {
       const tasks = b.tasks, ids = idsOf(b), old = r.ids;
+      const active = tasks.filter((t) => !t.history).map((t) => t.id);
       if (!ids.length) {
+        r.manual = null;
         r.id = null;
         r.ids = [];
         r.deadline = 0;
@@ -23847,8 +23864,8 @@ var require_rotation = __commonJS({
         r.detail = false;
         r.reason = "active";
       }
-      if (ids.length > 1 && now >= r.deadline) {
-        r.id = ids[(ids.indexOf(r.id) + 1) % ids.length];
+      if (active.length && now >= r.deadline && (active.length > 1 || !active.includes(r.id))) {
+        r.id = active[(active.indexOf(r.id) + 1) % active.length];
         r.deadline = now + DWELL;
         r.detail = false;
         r.reason = "auto";
@@ -23863,20 +23880,23 @@ var require_rotation = __commonJS({
       sync(r, b, now);
       if (!b.tasks.length) {
         r.deadline = 0;
-        return;
+        return null;
       }
       if (now - r.lastTap < 145) {
         if (r.id === stayed && Number.isFinite(prevDeadline)) r.deadline = prevDeadline;
-        return;
+        return null;
       }
       r.lastTap = now;
       if (b.tasks.length > 1) {
-        let at = b.tasks.findIndex((t) => t.id === r.id);
-        if (!stayed || r.id === stayed) r.id = b.tasks[(at + 1) % b.tasks.length].id;
+        const last = b.recent && r.manual ? b.tasks.findIndex((t) => t.id === r.manual) : -1;
+        let at = last >= 0 ? last : b.tasks.findIndex((t) => t.id === r.id);
+        if (last >= 0 || !stayed || r.id === stayed) r.id = b.tasks[(at + 1) % b.tasks.length].id;
         r.detail = false;
       } else r.detail = !r.detail;
       r.deadline = now + DWELL;
       r.reason = "tap";
+      r.manual = r.id;
+      return selected(r, b).task.chat;
     }
     function selected(r, b) {
       const i = b.tasks.findIndex((t) => t.id === r.id);
@@ -23917,6 +23937,60 @@ var require_checkpoint = __commonJS({
   }
 });
 
+// window-cycle.js
+var require_window_cycle = __commonJS({
+  "window-cycle.js"(exports2, module2) {
+    var { execFile } = require("node:child_process");
+    var { promisify } = require("node:util");
+    var launch = promisify(execFile);
+    var LIMIT = 5;
+    var valid2 = (id) => typeof id === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
+    function linkFor(id) {
+      if (!valid2(id)) throw new Error("Invalid desktop conversation");
+      return "codex://threads/" + id;
+    }
+    function openChat(id, run = launch) {
+      return run("/usr/bin/open", ["-b", "com.openai.codex", linkFor(id)], { timeout: 4e3, maxBuffer: 8192 });
+    }
+    function arrange2(batch2, previous = []) {
+      if (!batch2.recent) return batch2;
+      const seen = /* @__PURE__ */ new Set(), list = [];
+      const add = (item, history) => {
+        if (list.length >= LIMIT || !valid2(item.chat) || seen.has(item.chat)) return;
+        seen.add(item.chat);
+        list.push({ ...item, id: item.chat, history });
+      };
+      const live = [...batch2.tasks].sort((a, b) => b.started - a.started || a.order - b.order);
+      for (const t of live) add(t, false);
+      for (const t of batch2.recent) add(t, true);
+      const rank = (t) => previous.includes(t.id) ? previous.indexOf(t.id) : LIMIT;
+      list.sort((a, b) => Number(a.history) - Number(b.history) || rank(a) - rank(b));
+      return { ...batch2, tasks: list };
+    }
+    function opener2({ open = openChat, delay = 95, failed } = {}) {
+      let timer2, gen = 0;
+      return {
+        choose(id) {
+          clearTimeout(timer2);
+          const n = ++gen;
+          timer2 = setTimeout(async () => {
+            try {
+              await open(id);
+            } catch {
+              if (n === gen) failed?.();
+            }
+          }, delay);
+        },
+        cancel() {
+          clearTimeout(timer2);
+          gen++;
+        }
+      };
+    }
+    module2.exports = { LIMIT, valid: valid2, linkFor, openChat, arrange: arrange2, opener: opener2 };
+  }
+});
+
 // plugin.js
 var { plugin: plugin2, logger: logger3 } = (init_dist(), __toCommonJS(dist_exports));
 var { PNG } = require_png();
@@ -23925,6 +23999,7 @@ var { render } = require_render();
 var { footer, widthOf } = require_layout();
 var cursor = require_rotation();
 var disk = require_checkpoint();
+var { arrange, opener, valid } = require_window_cycle();
 var keys = /* @__PURE__ */ new Map();
 var screens = /* @__PURE__ */ new Map();
 var timer = null;
@@ -23939,7 +24014,18 @@ var batch = unknown();
 function screen(sn) {
   let s = screens.get(sn);
   if (!s) {
-    s = { r: cursor.rotation(disk.load(sn, Date.now())), saved: "", savedAt: 0, logs: /* @__PURE__ */ new Map(), queued: 0 };
+    s = {
+      r: cursor.rotation(disk.load(sn, Date.now())),
+      saved: "",
+      savedAt: 0,
+      logs: /* @__PURE__ */ new Map(),
+      queued: 0,
+      navigator: opener({ failed() {
+        logger3.warn("Desktop conversation could not be opened");
+        Promise.resolve(plugin2.showFlexbarSnackbarMessage?.(sn, "\u672A\u80FD\u6253\u5F00\u5BF9\u8BDD\uFF0C\u8BF7\u68C0\u67E5 ChatGPT \u684C\u9762\u7248", "warning", "bell", 2600, false)).catch(() => {
+        });
+      } })
+    };
     screens.set(sn, s);
   }
   return s;
@@ -23957,7 +24043,12 @@ function note(sn, s, choice, w, why) {
   if (now - (s.logs.get(k) || 0) < (why === "tap" ? 1e3 : 3e5)) return;
   s.logs.set(k, now);
   for (const [key, t] of s.logs) if (now - t > 6e5) s.logs.delete(key);
-  logger3.info("Activity v1.1 frame accepted source=" + why + " slot=" + i + "/" + n + " width=" + w + " device=" + sn);
+  logger3.info("Activity v1.2 frame accepted source=" + why + " slot=" + i + "/" + n + " width=" + w);
+}
+function advance(sn, s, now) {
+  const chat = cursor.tap(s.r, batch, now);
+  if (valid(chat)) s.navigator.choose(chat);
+  store(sn, s, now);
 }
 function refresh() {
   const now = Date.now();
@@ -23965,13 +24056,13 @@ function refresh() {
   polling = true;
   nextRead = now + 1e3;
   feed().then((b) => {
-    batch = b;
+    batch = arrange(b, batch.tasks.map((t) => t.id));
     good = Date.now();
     ready = true;
-    for (const s of screens.values()) if (s.queued) {
+    for (const [sn, s] of screens) if (s.queued) {
       const count = s.queued;
       s.queued = 0;
-      for (let i = 0; i < count; i++) cursor.tap(s.r, batch, Date.now() - (count - 1 - i) * 180);
+      if (good - s.queuedAt < 3e3) for (let i = 0; i < count; i++) advance(sn, s, good - (count - 1 - i) * 180);
     }
   }).catch(() => {
     if (!good || Date.now() - good > 12e3) {
@@ -24034,6 +24125,10 @@ function pulse() {
   draw();
 }
 function schedule() {
+  for (const [sn, s] of screens) if (![...keys.values()].some((k) => k.sn === sn)) {
+    s.queued = 0;
+    s.navigator.cancel();
+  }
   if (!keys.size) {
     clearInterval(timer);
     timer = null;
@@ -24067,10 +24162,11 @@ plugin2.on("plugin.data", ({ serialNumber: sn, data }) => {
   if (data?.key && attach(sn, data.key)) {
     if (data.evt === "click" || data.evt == null && data.state == null && data.value == null) {
       const s = screen(sn), now = Date.now();
-      if (ready) {
-        cursor.tap(s.r, batch, now);
-        store(sn, s, now);
-      } else s.queued = Math.min(6, s.queued + 1);
+      if (ready) advance(sn, s, now);
+      else if (!s.queued || now - s.queuedAt >= 145) {
+        s.queuedAt = now;
+        s.queued = s.queued % 5 + 1;
+      }
     }
     schedule();
   }
